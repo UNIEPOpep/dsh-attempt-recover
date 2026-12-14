@@ -8,7 +8,25 @@
  * for the "empty response body" failure.
  */
 
-import assert from "node:assert/strict";
+import nodeAssert from "node:assert/strict";
+
+/**
+ * `node:assert` with a real check counter.
+ *
+ * The closing line prints how many checks actually ran, so a deleted or
+ * short-circuited assertion cannot be hidden behind a hardcoded total.
+ */
+let checks = 0;
+const assert = new Proxy(nodeAssert, {
+  get(target, property) {
+    const value = target[property];
+    if (typeof value !== "function") return value;
+    return (...args) => {
+      checks += 1;
+      return value.apply(target, args);
+    };
+  }
+});
 
 const plugin = await import("./index.js");
 
@@ -26,9 +44,11 @@ const attempt = {
 };
 
 const appended = [];
+const selectAttempt = (from, to) => [attempt].filter((event) => event.seq >= from && event.seq < to);
 const session = {
   seq: 43,
-  snapshotEvents: (from, to) => [attempt].filter((event) => event.seq >= from && event.seq < to),
+  // The asynchronous reader is the current Session API; the plugin must use it.
+  readEvents: async (from, to) => selectAttempt(from, to),
   append: (type, data, options) => {
     appended.push({ type, data, options });
     return { seq: 44 };
@@ -55,7 +75,7 @@ const call = async (body, raw) =>
 // Break the session so append throws deep inside the handler.
 const brokenSession = {
   seq: 43,
-  snapshotEvents: (from, to) => [attempt].filter((event) => event.seq >= from && event.seq < to),
+  readEvents: async (from, to) => selectAttempt(from, to),
   append: () => {
     throw new Error("disk full");
   }
@@ -111,6 +131,36 @@ for (const record of appended) {
   assert.ok(Array.isArray(record.data.content) && record.data.content.length > 0);
 }
 
+// ---- a Host without the asynchronous reader still recovers ---------------
+// Releases before 0.3.0 expose only the synchronous reader.
+const legacyAppended = [];
+const legacySession = {
+  seq: 43,
+  snapshotEvents: (from, to) => selectAttempt(from, to),
+  append: (type, data, options) => {
+    legacyAppended.push({ type, data, options });
+    return { seq: 44 };
+  }
+};
+let legacyRoute;
+plugin.apply({
+  inject: (_names, run) => run({
+    connection: { fetch: { register: (value) => (legacyRoute = value, () => {}) } },
+    sessions: { get: () => legacySession }
+  }),
+  effect: (run) => run()
+});
+const legacyResponse = await legacyRoute.fetch(new Request("http://x/api/attempt-recover", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ sessionId: "live", seq: 42 })
+}));
+const legacyResult = await legacyResponse.json();
+assert.equal(legacyResult.ok, true, JSON.stringify(legacyResult));
+assert.equal(legacyResult.value.chars, 7);
+assert.equal(legacyAppended.length, 1);
+assert.ok(legacyAppended[0].data.content[0].text.includes("白柠汐走进店里"));
+
 // ---- a handler that cannot append still answers JSON -----------------------
-console.log("host e2e: 20/20 assertions passed");
+console.log(`host e2e: ${checks} assertions passed`);
 console.log(JSON.stringify({ text: textMessage, reasoning: reasoningMessage }, null, 1));

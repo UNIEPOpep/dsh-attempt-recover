@@ -89,7 +89,7 @@ sessionId 非空串              → 否则 bad-request
 seq 非负安全整数              → 否则 bad-request
 section ∈ {text, reasoning}   → 否则 bad-request
 sessions.get(sessionId)       → 否则 no-session
-snapshotEvents(0, seq).find(c => c.seq === seq)
+readEvents(0, seq).find(c => c.seq === seq)
     且 c.type === "assistant/attempt"  → 否则 no-attempt
 提取文本，trim 后非空        → 否则 empty
 session.append("user/message", message, { surfaceOp: "append" })
