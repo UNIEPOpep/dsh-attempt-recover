@@ -1,0 +1,245 @@
+name: Publish
+
+# Publishing is driven by the GitHub Release, not by a push or a tag alone: the
+# release is the moment a human declares "this commit is the version". A tag
+# pushed without a release changes nothing here, and a draft release fires no
+# event at all, so the draft can still be edited before anything reaches npm.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to publish, including the v prefix (e.g. v1.0.1)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Verify and pack without publishing'
+        required: true
+        type: boolean
+        default: true
+
+# `id-token: write` is what npm provenance needs to sign the claim that this
+# tarball came from this commit of this repository. Drop it only if provenance
+# is deliberately given up; the publish itself works without it.
+permissions:
+  contents: read
+  id-token: write
+
+# One publish at a time per version. A second run must never race the first to
+# the registry: npm accepts one tarball per version and the loser fails after
+# the winner has already made the version public.
+concurrency:
+  group: publish-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+      package: ${{ steps.release.outputs.package }}
+      should_publish: ${{ steps.release.outputs.should_publish }}
+    steps:
+      # On a release event the tag ref is the default, but a manual run starts
+      # from the default branch. Pin it either way: verifying `main` while
+      # publishing the tag would test code that is not the code being shipped.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      # The tag decides which version this release is. `package.json` must agree:
+      # npm publishes whatever that file says, so a tag that disagrees would put
+      # one version on GitHub and another on npm, and nothing later would reveal
+      # the difference. This repository already produced exactly that drift once
+      # (a v1.0.1 release whose package.json still said 1.0.0), which is why the
+      # mismatch is a hard failure rather than a warning.
+      #
+      # Every input is read through `env` rather than interpolated into the
+      # shell: env values are always strings, so a boolean dispatch input cannot
+      # silently compare unequal to `true` and turn a dry run into a publish.
+      - name: Resolve and check the version
+        id: release
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
+          DISPATCH_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${TAG}" ]; then
+            echo "::error::No tag to publish from."
+            exit 1
+          fi
+
+          # Accept `v1.2.3` and a bare `1.2.3`; the v is convention, not content.
+          VERSION="${TAG#v}"
+
+          if ! printf '%s' "${VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Tag '${TAG}' is not a semver version (expected vMAJOR.MINOR.PATCH)."
+            exit 1
+          fi
+
+          PACKAGE_VERSION="$(node -p "require('./package.json').version")"
+
+          if [ "${VERSION}" != "${PACKAGE_VERSION}" ]; then
+            echo "::error::Tag '${TAG}' says ${VERSION} but package.json says ${PACKAGE_VERSION}. Bump package.json to ${VERSION} in the release commit, then re-cut the release."
+            exit 1
+          fi
+
+          # A leading hyphen means a prerelease (1.0.0-rc.1). It must not take
+          # the `latest` dist-tag: users installing without a range would get an
+          # unfinished build. A release marked prerelease on GitHub counts too.
+          if printf '%s' "${VERSION}" | grep -q '-' || [ "${RELEASE_PRERELEASE}" = "true" ]; then
+            PRERELEASE=true
+          else
+            PRERELEASE=false
+          fi
+
+          # A dispatch run defaults to dry. A release event has no dispatch
+          # input, so an empty value must mean "publish", not "dry run".
+          if [ "${DISPATCH_DRY_RUN}" = "true" ]; then
+            SHOULD_PUBLISH=false
+          else
+            SHOULD_PUBLISH=true
+          fi
+
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "${GITHUB_OUTPUT}"
+          echo "package=$(node -p "require('./package.json').name")" >> "${GITHUB_OUTPUT}"
+          echo "Resolved ${VERSION} (prerelease: ${PRERELEASE}, publish: ${SHOULD_PUBLISH})"
+
+      # The changelog entry is what the release notes quote, and its absence is
+      # only ever noticed by a user reading the package page. Catch it here.
+      # The version is regex-escaped and must end at a non-version character, so
+      # `1.0.1` cannot be satisfied by a `## [1.0.10]` heading.
+      - name: Check the changelog names this version
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          ESCAPED="$(printf '%s' "${VERSION}" | sed 's/[.[\*^$()+?{}|]/\\&/g')"
+          if ! grep -Eq "^## \[?${ESCAPED}\]?([[:space:]]|-|$)" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## [${VERSION}]' section. Move the [Unreleased] entries under it with today's date."
+            exit 1
+          fi
+
+      # The same two suites CI runs, repeated here on purpose: the publish job
+      # must not depend on a green run that happened on an earlier commit.
+      - name: Contract assertions
+        run: npm run check
+
+      - name: End-to-end assertions
+        run: npm run e2e
+
+      - name: Packaging dry run
+        run: npm run pack:dry
+
+  publish:
+    name: publish
+    needs: verify
+    runs-on: ubuntu-latest
+    # A protected environment is where a required reviewer, a wait timer or a
+    # deployment-branch rule belongs. The name is stable so such rules keep
+    # applying; GitHub creates it on first use. Unprotected, it simply runs.
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/${{ needs.verify.outputs.package }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Fail early without the token
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN}" ]; then
+            echo "::error::Repository secret NPM_TOKEN is not set. Create a granular npm token with read-and-write access to the package only, and add it as a repository secret."
+            exit 1
+          fi
+
+      # Re-running a workflow must not be an error, and a version already on npm
+      # must never be republished: the registry keeps one tarball per version,
+      # so a second attempt fails after the first has already gone public.
+      - name: Skip an already published version
+        id: published
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          PACKAGE: ${{ needs.verify.outputs.package }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if npm view "${PACKAGE}@${VERSION}" version > /dev/null 2>&1; then
+            echo "::notice::${PACKAGE}@${VERSION} is already on npm; nothing to publish."
+            echo "exists=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "exists=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Publish
+        if: needs.verify.outputs.should_publish == 'true' && steps.published.outputs.exists == 'false'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          # `publishConfig.access: "public"` already makes a scoped package
+          # public, so --access is not passed again. Provenance is.
+          if [ "${PRERELEASE}" = "true" ]; then
+            npm publish --provenance --tag next
+          else
+            npm publish --provenance
+          fi
+          echo "Published ${VERSION}"
+
+      - name: Verify what the registry now serves
+        if: needs.verify.outputs.should_publish == 'true' && steps.published.outputs.exists == 'false'
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          PACKAGE: ${{ needs.verify.outputs.package }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          # The registry is eventually consistent; give the version a moment to
+          # appear rather than failing on a read that raced the write.
+          SERVED=""
+          for attempt in 1 2 3 4 5; do
+            SERVED="$(npm view "${PACKAGE}@${VERSION}" version 2>/dev/null || true)"
+            if [ "${SERVED}" = "${VERSION}" ]; then
+              break
+            fi
+            echo "Attempt ${attempt}: registry still reports '${SERVED}'"
+            sleep 5
+          done
+
+          if [ "${SERVED}" != "${VERSION}" ]; then
+            echo "::error::Published ${VERSION} but the registry reports '${SERVED}'."
+            exit 1
+          fi
+
+          if [ "${PRERELEASE}" = "false" ]; then
+            LATEST="$(npm view "${PACKAGE}" dist-tags.latest)"
+            if [ "${LATEST}" != "${VERSION}" ]; then
+              echo "::error::dist-tags.latest is ${LATEST}, expected ${VERSION}."
+              exit 1
+            fi
+          fi
+
+          echo "${PACKAGE}@${VERSION} is live (tarball: $(npm view "${PACKAGE}@${VERSION}" dist.tarball))"
