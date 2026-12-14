@@ -87,6 +87,32 @@ export function apply(ctx) {
 }
 
 /**
+ * Read a half-open range of Session events, preferring the asynchronous reader.
+ *
+ * DSH 0.3.0 deprecates the synchronous history readers (`snapshotEvents`,
+ * `eventAt`, `ownEvents`) because the storage direction stops retaining the
+ * complete sequence in memory: the Agent Note "Deprecate synchronous reads of
+ * arbitrary Session events" permits existing calls to stay unmigrated for now
+ * but prohibits new ones. `readEvents` is its asynchronous replacement, with
+ * the same half-open range and the same frozen result.
+ *
+ * Installed releases before 0.3.0 have no `readEvents`, so the call falls back
+ * to `snapshotEvents` there. The fallback is a compatibility path for older
+ * Hosts, not a choice to keep the deprecated reader.
+ *
+ * @param session - live session to read from.
+ * @param fromSeq - non-negative inclusive sequence number.
+ * @param toSeqExclusive - non-negative exclusive sequence number.
+ * @returns the selected events, in log order.
+ */
+async function readEvents(session, fromSeq, toSeqExclusive) {
+  if (typeof session.readEvents === "function") {
+    return await session.readEvents(fromSeq, toSeqExclusive);
+  }
+  return session.snapshotEvents(fromSeq, toSeqExclusive);
+}
+
+/**
  * Append one failed attempt's section to the model-visible surface.
  *
  * @param scoped - context owning `sessions`.
@@ -106,7 +132,7 @@ async function recover(scoped, sessionId, seq, section, signal) {
   const session = scoped.sessions.get(sessionId);
   if (session === undefined) return failure("attempt-recover/no-session", `session ${sessionId} is not live`);
 
-  const event = session.snapshotEvents(0, session.seq).find((candidate) => candidate.seq === seq);
+  const event = (await readEvents(session, 0, session.seq)).find((candidate) => candidate.seq === seq);
   if (event === undefined || event.type !== "assistant/attempt") {
     return failure("attempt-recover/no-attempt", `no assistant/attempt at seq ${seq}`);
   }
