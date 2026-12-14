@@ -8,7 +8,7 @@
   <strong>把「已经写出来、却被丢掉」的模型输出，重新还给对话</strong><br></p>
 
 <p align="center">
-  <a href="https://github.com/UNIEPOpep/dsh-attempt-recover/tags"><img src="https://img.shields.io/npm/v/@uniepopep/dsh-attempt-recover?style=flat&label=Latest%20Release&color=4D6BFE" alt="Latest Release"></a>
+  <a href="https://github.com/UNIEPOpep/dsh-attempt-recover/releases/latest"><img src="https://img.shields.io/npm/v/@uniepopep/dsh-attempt-recover?style=flat&label=Latest%20Release&color=4D6BFE" alt="Latest Release"></a>
   <img src="https://img.shields.io/npm/dt/@uniepopep/dsh-attempt-recover?style=flat&label=Total%20Downloads&color=4D6BFE" alt="Total downloads">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue" alt="License"></a>
   <a href="https://github.com/UNIEPOpep/dsh-attempt-recover/actions/workflows/ci.yml"><img src="https://github.com/UNIEPOpep/dsh-attempt-recover/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
