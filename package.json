@@ -1,6 +1,6 @@
 {
   "name": "@uniepopep/dsh-attempt-recover",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Show the model output that DeepSeek Harness generated but discarded when a request failed, and let you put it back into the conversation context.",
   "type": "module",
   "license": "AGPL-3.0-only",
