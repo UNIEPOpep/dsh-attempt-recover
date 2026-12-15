@@ -209,29 +209,36 @@ jobs:
         run: |
           set -euo pipefail
 
-          # The registry is eventually consistent; give the version a moment to
-          # appear rather than failing on a read that raced the write.
+          # The registry acknowledges the publish before the version is
+          # readable ("Your package is being processed..."), and the mirror /
+          # read path can lag by a couple of minutes. Poll for up to ~5 minutes.
           SERVED=""
-          for attempt in 1 2 3 4 5; do
+          LATEST=""
+          for attempt in $(seq 1 30); do
             SERVED="$(npm view "${PACKAGE}@${VERSION}" version 2>/dev/null || true)"
-            if [ "${SERVED}" = "${VERSION}" ]; then
-              break
+            if [ "${PRERELEASE}" = "false" ]; then
+              LATEST="$(npm view "${PACKAGE}" dist-tags.latest 2>/dev/null || true)"
+              if [ "${SERVED}" = "${VERSION}" ] && [ "${LATEST}" = "${VERSION}" ]; then
+                break
+              fi
+              echo "Attempt ${attempt}: version='${SERVED}' latest='${LATEST}'"
+            else
+              if [ "${SERVED}" = "${VERSION}" ]; then
+                break
+              fi
+              echo "Attempt ${attempt}: version='${SERVED}'"
             fi
-            echo "Attempt ${attempt}: registry still reports '${SERVED}'"
-            sleep 5
+            sleep 10
           done
 
           if [ "${SERVED}" != "${VERSION}" ]; then
-            echo "::error::Published ${VERSION} but the registry reports '${SERVED}'."
+            echo "::error::Published ${VERSION} but the registry reports '${SERVED}' after 5 minutes."
             exit 1
           fi
 
-          if [ "${PRERELEASE}" = "false" ]; then
-            LATEST="$(npm view "${PACKAGE}" dist-tags.latest)"
-            if [ "${LATEST}" != "${VERSION}" ]; then
-              echo "::error::dist-tags.latest is ${LATEST}, expected ${VERSION}."
-              exit 1
-            fi
+          if [ "${PRERELEASE}" = "false" ] && [ "${LATEST}" != "${VERSION}" ]; then
+            echo "::error::dist-tags.latest is ${LATEST}, expected ${VERSION}."
+            exit 1
           fi
 
           echo "${PACKAGE}@${VERSION} is live (tarball: $(npm view "${PACKAGE}@${VERSION}" dist.tarball))"
