@@ -96,18 +96,33 @@ push 之后 CI 会自动跑（`.github/workflows/ci.yml`，三平台 × 两个 N
 
 `.github/workflows/publish.yml` 监听 `release: published`：你在 GitHub 上把一个 Release 从草稿改成正式发布的那一刻，CI 会 checkout 该 tag、校验版本号、跑两套断言、打包，然后发布到 npm 并签名 provenance。
 
-### 一次性配置
+### 一次性配置：npm Trusted Publishing（OIDC）
 
-真正发布前仓库需要两个东西（缺失时工作流会明确报出是哪一个）：
+**不需要也不使用 `NPM_TOKEN` secret**：工作流用 GitHub Actions 的 OIDC 身份向 npm 换取短期发布令牌，npm 侧只接受来自本仓库 `publish.yml` 的发布。
 
-| 位置 | 名称 | 值 |
-| --- | --- | --- |
-| Settings → Secrets and variables → Actions | `NPM_TOKEN` | granular token，只勾 `@uniepopep/dsh-attempt-recover` 一个包的 read-and-write |
-| Settings → Environments | `npm` | 可选。建了它就能加 required reviewer、等待时间或分支保护，发布前需要人工点一次 |
+在 npmjs.com → 包 `@uniepopep/dsh-attempt-recover` → Settings → Trusted publishing 添加一条 GitHub Actions 配置，字段必须精确匹配：
 
-dry run（手动触发时的默认值）**不需要这两个东西** —— 它只跑 `verify`，publish job 被整体跳过，可以在一个连 token 都没配的仓库上先排练一遍。
+| 字段 | 值 |
+| --- | --- |
+| Organization or user | `UNIEPOpep` |
+| Repository | `dsh-attempt-recover` |
+| Workflow filename | `publish.yml`（只写文件名，含扩展名） |
+| Environment name | **留空** |
 
-`NPM_TOKEN` 用 granular token 而不是 classic：classic token 通常带整个账号的发布权限，一旦泄露可以发任何包。
+工作流因此在 `publish` job 上**不能写 `environment:`** —— npm 会精确比较 OIDC 的 `environment` claim，两边必须同时为空。
+
+新建的 Trusted Publisher 配置是 **Pending validation**，必须在 2 天内完成第一次成功发布才会绑定并永久生效，超时作废（见 npm 文档 Trusted publisher configuration expiry）。首次验证可用手动触发：`dry_run=false`、`tag=v1.0.1`。
+
+其他要点：
+
+- 工作流已声明 `permissions: id-token: write`，这是 OIDC 的硬性前提。
+- 使用 GitHub 托管 runner（`ubuntu-latest`），不自托管。
+- `package.json` 的 `repository.url` 必须与 GitHub 仓库一致（当前 `git+https://github.com/UNIEPOpep/dsh-attempt-recover.git`）。
+- `node-version: '24'` 与 runner 自带 npm（≥ 11.5.1）满足 Trusted Publishing 的最低版本要求；CI 进程里的 npm 会自动检测 OIDC 环境，无需再跑 `npm install -g npm`。
+- 发布时 npm 会自动生成 provenance（公开仓库 + 公开包 + OIDC），显式的 `--provenance` 保留也无妨。
+- dry run（手动触发时的默认值）只跑 `verify`，publish job 被整体跳过，不触达 npm 账号。
+
+参考：[npm Trusted publishing 文档](https://docs.npmjs.com/trusted-publishers/)。
 
 ### 版本号必须与 tag 一致（硬性前置）
 
@@ -212,12 +227,13 @@ npm unpublish @uniepopep/dsh-attempt-recover@1.0.0
 
 ## 权限与安全
 
-- npm token 用 granular token（`NPM_TOKEN`），只给 `@uniepopep/dsh-attempt-recover` 这一个包 read-and-write 权限；classic token 带整号发布权，泄露后果不受控
-- token 存在仓库 secret 里，不进代码、不进日志。工作流只在环境变量里读它，不 `echo`
-- 想加人工把关，在 Settings → Environments 建 `npm` 并设 required reviewer；工作流已经引用了这个名字，建了就生效
-- 仓库开 2FA required
-- 别把 `.npmrc` 提交进仓库
-- 定期轮换 `NPM_TOKEN`。换 token 只需更新 secret，工作流不用改
+- 发布走 npm Trusted Publishing（OIDC），仓库里不存任何 npm 发布 token；OIDC 的 `id-token: write` 只写在 `publish.yml` 顶层
+- npm 侧 Trusted Publisher 只认 `UNIEPOpep/dsh-attempt-recover` 的 `publish.yml`，其他仓库/工作流无法冒用
+- 除这条受信工作流外，在 npm 包设置里限制传统 token 的发布权限（要求 2FA 并禁止绕过 2FA 的发布）
+- npm 账号开 2FA required
+- 别把带 token 的 `.npmrc` 提交进仓库
+- Trusted Publisher 配置与仓库 OIDC 的 `environment` 两边都为空；若以后加 GitHub Environment 保护，两处要同时改
+- 首次发布必须在 Trusted Publisher 配置后 2 天内完成，否则配置过期需重建
 
 ## 许可证提醒
 

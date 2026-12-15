@@ -19,9 +19,12 @@ on:
         type: boolean
         default: true
 
-# `id-token: write` is what npm provenance needs to sign the claim that this
-# tarball came from this commit of this repository. Drop it only if provenance
-# is deliberately given up; the publish itself works without it.
+# `id-token: write` lets GitHub issue the OIDC token that npm Trusted
+# Publishing exchanges for a short-lived publish token. It is also what npm
+# provenance uses to sign the claim that this tarball came from this commit of
+# this repository. No NPM_TOKEN secret is used anywhere; the npm trusted
+# publisher for @uniepopep/dsh-attempt-recover must name this repository and
+# the workflow file `publish.yml`, with no GitHub environment.
 permissions:
   contents: read
   id-token: write
@@ -150,12 +153,10 @@ jobs:
     # a dry run also cannot fail on anything the publish path touches.
     if: needs.verify.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
-    # A protected environment is where a required reviewer, a wait timer or a
-    # deployment-branch rule belongs. The name is stable so such rules keep
-    # applying; GitHub creates it on first use. Unprotected, it simply runs.
-    environment:
-      name: npm
-      url: https://www.npmjs.com/package/${{ needs.verify.outputs.package }}
+    # No `environment:` here. npm Trusted Publishing compares the OIDC
+    # `environment` claim exactly, and the trusted publisher configured on npm
+    # leaves it empty. A protected environment can be added later, but it must
+    # be named in both this workflow and the npm trusted publisher settings.
     steps:
       - uses: actions/checkout@v4
         with:
@@ -166,18 +167,6 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
 
-      # A dry run is a rehearsal: the publish job is skipped entirely (see its
-      # `if`), so this step only runs when something will actually be pushed.
-      - name: Fail early without the token
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "::error::Repository secret NPM_TOKEN is not set. Create a granular npm token with read-and-write access to the package only, and add it as a repository secret."
-            exit 1
-          fi
-
       # Re-running a workflow must not be an error, and a version already on npm
       # must never be republished: the registry keeps one tarball per version,
       # so a second attempt fails after the first has already gone public.
@@ -186,7 +175,6 @@ jobs:
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           PACKAGE: ${{ needs.verify.outputs.package }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           if npm view "${PACKAGE}@${VERSION}" version > /dev/null 2>&1; then
@@ -199,7 +187,6 @@ jobs:
       - name: Publish
         if: steps.published.outputs.exists == 'false'
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           VERSION: ${{ needs.verify.outputs.version }}
           PRERELEASE: ${{ needs.verify.outputs.prerelease }}
         run: |
@@ -219,7 +206,6 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
           PRERELEASE: ${{ needs.verify.outputs.prerelease }}
           PACKAGE: ${{ needs.verify.outputs.package }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
 
