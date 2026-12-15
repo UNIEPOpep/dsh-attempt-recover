@@ -145,6 +145,10 @@ jobs:
   publish:
     name: publish
     needs: verify
+    # A dry run stops after verification: no checkout, no registry reads, no
+    # token needed. The whole job is skipped rather than each step guarded, so
+    # a dry run also cannot fail on anything the publish path touches.
+    if: needs.verify.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     # A protected environment is where a required reviewer, a wait timer or a
     # deployment-branch rule belongs. The name is stable so such rules keep
@@ -162,6 +166,8 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
 
+      # A dry run is a rehearsal: the publish job is skipped entirely (see its
+      # `if`), so this step only runs when something will actually be pushed.
       - name: Fail early without the token
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -191,7 +197,7 @@ jobs:
           fi
 
       - name: Publish
-        if: needs.verify.outputs.should_publish == 'true' && steps.published.outputs.exists == 'false'
+        if: steps.published.outputs.exists == 'false'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           VERSION: ${{ needs.verify.outputs.version }}
@@ -208,7 +214,7 @@ jobs:
           echo "Published ${VERSION}"
 
       - name: Verify what the registry now serves
-        if: needs.verify.outputs.should_publish == 'true' && steps.published.outputs.exists == 'false'
+        if: steps.published.outputs.exists == 'false'
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           PRERELEASE: ${{ needs.verify.outputs.prerelease }}
