@@ -98,12 +98,14 @@ push 之后 CI 会自动跑（`.github/workflows/ci.yml`，三平台 × 两个 N
 
 ### 一次性配置
 
-仓库需要两个东西，二者缺一发布就会失败（工作流会明确报出缺的是哪个）：
+真正发布前仓库需要两个东西（缺失时工作流会明确报出是哪一个）：
 
 | 位置 | 名称 | 值 |
 | --- | --- | --- |
 | Settings → Secrets and variables → Actions | `NPM_TOKEN` | granular token，只勾 `@uniepopep/dsh-attempt-recover` 一个包的 read-and-write |
 | Settings → Environments | `npm` | 可选。建了它就能加 required reviewer、等待时间或分支保护，发布前需要人工点一次 |
+
+dry run（手动触发时的默认值）**不需要这两个东西** —— 它只跑 `verify`，publish job 被整体跳过，可以在一个连 token 都没配的仓库上先排练一遍。
 
 `NPM_TOKEN` 用 granular token 而不是 classic：classic token 通常带整个账号的发布权限，一旦泄露可以发任何包。
 
